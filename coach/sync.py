@@ -102,6 +102,19 @@ def fetch(br):
         return None
 
 
+def superseded(remote, head):
+    """True if the remote holds an earlier version of a commit this computer later amended:
+    it is in our HEAD reflog and its parent is in our history. That happens when an amend's
+    push failed (e.g. offline): the next sync finds nothing to commit, so `amended` is False."""
+    parent = git("rev-parse", "-q", "--verify", f"{remote}^", check=False)
+    if parent:
+        if not ok("merge-base", "--is-ancestor", parent, head):
+            return False
+    elif git("rev-parse", "-q", "--verify", f"{head}^", check=False):
+        return False   # the remote is a first commit, so ours must be one too
+    return remote in git("reflog", "--format=%H", "HEAD", check=False).split()
+
+
 def sync():
     if old_layout():
         say("data/ is still a worktree of the code repository's data branch.")
@@ -141,7 +154,7 @@ def sync():
         # nothing new here; the other computer amended today's commit
         git("reset", "-q", "--hard", remote)
         say("Pulled records from the other computer")
-    elif amended and remote == old:
+    elif (amended and remote == old) or superseded(remote, head):
         git("push", "-q", f"--force-with-lease={br}:{remote}", REMOTE, f"HEAD:{br}", timeout=60)
         say("Amended today's commit and pushed")
     else:
@@ -207,8 +220,13 @@ def setup(url=None):
             return 0
         say(f"data/ is already connected to {cur or 'no remote'}; change it with: git -C data remote set-url origin <url>")
         return 1
-    if not DATA.exists() or not any(DATA.iterdir()):
-        DATA.mkdir(exist_ok=True)
+    if not DATA.exists() or not any(p.is_file() or p.is_symlink() for p in DATA.rglob("*")):
+        # no files at all: a missing data/, or only empty folders (starting the server before setup
+        # makes data/records/), which git clone refuses, so remove them first
+        if DATA.exists():
+            for d in sorted(DATA.rglob("*"), reverse=True):   # children before their parents
+                d.rmdir()
+            DATA.rmdir()
         git("clone", "-q", url, str(DATA), cwd=ROOT, timeout=120)
         say("Connected data/ (copy the solved.ac keys, data/solvedac.json, by hand)" if mounted() else "Cloned")
         return 0
